@@ -1,12 +1,15 @@
 using System.Text;
 using Microsoft.Extensions.DependencyInjection;
 using Musa.Demo;
+using Musa.Demo.Datos;
 using Musa.Demo.Escenas;
 
 Console.OutputEncoding = Encoding.UTF8;
 
 // ── Raíz de composición: el ÚNICO lugar que conoce las clases concretas ─────────────
 var servicios = new ServiceCollection();
+
+servicios.AddSingleton<ILectorCatalogo>(_ => new CatalogoEnMemoria());
 
 
 foreach (var escena in typeof(IEscena).Assembly.GetTypes()
@@ -20,7 +23,9 @@ await using var proveedor = servicios.BuildServiceProvider(
 using var cancelar = new CancellationTokenSource();
 Console.CancelKeyPress += (_, e) => { e.Cancel = true; cancelar.Cancel(); };
 
+var catalogo = proveedor.GetRequiredService<ILectorCatalogo>();
 Ui.Encabezado("Musa · tienda online de arte · demo de código mantenible y evolutivo");
+Ui.Info($"Catálogo: {catalogo.Origen}");
 
 if (args.Contains("--todas"))
 {
