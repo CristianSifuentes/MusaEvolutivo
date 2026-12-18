@@ -9,7 +9,11 @@ Console.OutputEncoding = Encoding.UTF8;
 // ── Raíz de composición: el ÚNICO lugar que conoce las clases concretas ─────────────
 var servicios = new ServiceCollection();
 
-servicios.AddSingleton<ILectorCatalogo>(_ => new CatalogoEnMemoria());
+var conexion = Environment.GetEnvironmentVariable("MUSA_CONN");
+if (string.IsNullOrWhiteSpace(conexion))
+    servicios.AddSingleton<ILectorCatalogo>(_ => new CatalogoEnMemoria());
+else
+    servicios.AddSingleton<ILectorCatalogo>(_ => new CatalogoSqlServer(conexion));
 
 servicios.AddSingleton<IRepositorioPedidos, PedidosEnMemoria>();
 
