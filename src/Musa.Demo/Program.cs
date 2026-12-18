@@ -1,4 +1,5 @@
 using System.Text;
+using Musa.Demo;
 
 Console.OutputEncoding = Encoding.UTF8;
-Console.WriteLine("Musa · tienda online de arte");
+Ui.Encabezado("Musa · tienda online de arte · demo de código mantenible y evolutivo");
