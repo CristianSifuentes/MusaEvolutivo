@@ -11,6 +11,7 @@ var servicios = new ServiceCollection();
 
 servicios.AddSingleton<ILectorCatalogo>(_ => new CatalogoEnMemoria());
 
+servicios.AddSingleton<IRepositorioPedidos, PedidosEnMemoria>();
 
 foreach (var escena in typeof(IEscena).Assembly.GetTypes()
              .Where(t => t is { IsClass: true, IsAbstract: false } && typeof(IEscena).IsAssignableFrom(t)))
