@@ -2,7 +2,9 @@ using System.Text;
 using Microsoft.Extensions.DependencyInjection;
 using Musa.Demo;
 using Musa.Demo.Datos;
+using Musa.Demo.Dominio;
 using Musa.Demo.Escenas;
+using Musa.Demo.Mensajeria;
 
 Console.OutputEncoding = Encoding.UTF8;
 
@@ -16,6 +18,13 @@ else
     servicios.AddSingleton<ILectorCatalogo>(_ => new CatalogoSqlServer(conexion));
 
 servicios.AddSingleton<IRepositorioPedidos, PedidosEnMemoria>();
+servicios.AddSingleton<IBusDeEventos, BusEnMemoria>();
+
+servicios.AddSingleton<Notificador, NotificadorEmail>();
+servicios.AddSingleton<Notificador, NotificadorWhatsApp>();
+servicios.AddSingleton<Inventario>();
+servicios.AddSingleton<Notificaciones>();
+servicios.AddSingleton<ProgramaLealtad>();
 
 foreach (var escena in typeof(IEscena).Assembly.GetTypes()
              .Where(t => t is { IsClass: true, IsAbstract: false } && typeof(IEscena).IsAssignableFrom(t)))
@@ -23,6 +32,11 @@ foreach (var escena in typeof(IEscena).Assembly.GetTypes()
 
 await using var proveedor = servicios.BuildServiceProvider(
     new ServiceProviderOptions { ValidateScopes = true, ValidateOnBuild = true });
+
+// Conectar receptores a las hormonas. Ventas no se entera de quién escucha.
+var bus = proveedor.GetRequiredService<IBusDeEventos>();
+bus.Suscribir<PedidoCreado>("Notificaciones", proveedor.GetRequiredService<Notificaciones>().AlCrearseUnPedido);
+bus.Suscribir<PedidoEnviado>("Inventario", proveedor.GetRequiredService<Inventario>().AlEnviarseUnPedido);
 
 // ── Ejecución ──────────────────────────────────────────────────────────────────────
 using var cancelar = new CancellationTokenSource();
