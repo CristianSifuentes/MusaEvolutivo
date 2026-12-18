@@ -3,6 +3,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Musa.Demo;
 using Musa.Demo.Datos;
 using Musa.Demo.Escenas;
+using Musa.Demo.Mensajeria;
 
 Console.OutputEncoding = Encoding.UTF8;
 
@@ -16,6 +17,7 @@ else
     servicios.AddSingleton<ILectorCatalogo>(_ => new CatalogoSqlServer(conexion));
 
 servicios.AddSingleton<IRepositorioPedidos, PedidosEnMemoria>();
+servicios.AddSingleton<IBusDeEventos, BusEnMemoria>();
 
 foreach (var escena in typeof(IEscena).Assembly.GetTypes()
              .Where(t => t is { IsClass: true, IsAbstract: false } && typeof(IEscena).IsAssignableFrom(t)))
