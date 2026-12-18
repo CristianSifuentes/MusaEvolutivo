@@ -35,6 +35,17 @@ servicios.AddSingleton<Inventario>();
 servicios.AddSingleton<Notificaciones>();
 servicios.AddSingleton<ProgramaLealtad>();
 
+servicios.AddSingleton<ICargoEnvio, EnvioBase>();
+servicios.AddSingleton<ICargoEnvio, EmbalajeFragil>();
+servicios.AddSingleton<ICargoEnvio, SeguroDeObra>();
+servicios.AddSingleton<ICargoEnvio, CertificadoAutenticidad>();
+servicios.AddSingleton<ICargoEnvio, EnvioInternacional>();
+servicios.AddSingleton<CotizadorEnvio>();
+
+servicios.AddSingleton<OperacionSingleton>();
+servicios.AddScoped<OperacionScoped>();
+servicios.AddTransient<OperacionTransient>();
+
 foreach (var escena in typeof(IEscena).Assembly.GetTypes()
              .Where(t => t is { IsClass: true, IsAbstract: false } && typeof(IEscena).IsAssignableFrom(t)))
     servicios.AddTransient(typeof(IEscena), escena);
