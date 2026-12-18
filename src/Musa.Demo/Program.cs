@@ -1,6 +1,7 @@
 using System.Text;
 using Microsoft.Extensions.DependencyInjection;
 using Musa.Demo;
+using Musa.Demo.Aplicacion;
 using Musa.Demo.Datos;
 using Musa.Demo.Dominio;
 using Musa.Demo.Escenas;
@@ -19,6 +20,14 @@ else
 
 servicios.AddSingleton<IRepositorioPedidos, PedidosEnMemoria>();
 servicios.AddSingleton<IBusDeEventos, BusEnMemoria>();
+servicios.AddSingleton(TimeProvider.System);
+
+servicios.AddSingleton<IReglaDescuento, DescuentoRegular>();
+servicios.AddSingleton<IReglaDescuento, DescuentoPremium>();
+servicios.AddSingleton<IReglaDescuento, DescuentoCorporativo>();
+servicios.AddSingleton<IReglaDescuento, DescuentoVip>();      // abierto/cerrado: VIP = una línea más
+servicios.AddTransient<CalculadoraDescuentos>();
+servicios.AddScoped<ServicioPedidos>();
 
 servicios.AddSingleton<Notificador, NotificadorEmail>();
 servicios.AddSingleton<Notificador, NotificadorWhatsApp>();
