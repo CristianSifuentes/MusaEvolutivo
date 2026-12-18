@@ -35,6 +35,10 @@ servicios.AddSingleton<Inventario>();
 servicios.AddSingleton<Notificaciones>();
 servicios.AddSingleton<ProgramaLealtad>();
 
+servicios.AddSingleton<OperacionSingleton>();
+servicios.AddScoped<OperacionScoped>();
+servicios.AddTransient<OperacionTransient>();
+
 foreach (var escena in typeof(IEscena).Assembly.GetTypes()
              .Where(t => t is { IsClass: true, IsAbstract: false } && typeof(IEscena).IsAssignableFrom(t)))
     servicios.AddTransient(typeof(IEscena), escena);
