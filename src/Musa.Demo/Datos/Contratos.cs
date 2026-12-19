@@ -1,3 +1,4 @@
+using Musa.Demo.Mensajeria;
 using Musa.Demo.Dominio;
 
 namespace Musa.Demo.Datos;
@@ -23,7 +24,27 @@ public interface ILectorCatalogo
 public interface IRepositorioPedidos
 {
     int SiguienteId();
-    Task GuardarAsync(Pedido pedido, CancellationToken ct = default);
+    /// <summary>
+    /// Escena 27 · DC23: el pedido y las hormonas que hay que avisar se guardan JUNTOS (en SQL, la misma transacción).
+    /// Sin hormonas es el guardar de siempre.
+    /// </summary>
+    Task GuardarAsync(Pedido pedido, IReadOnlyList<IHormona>? hormonas = null, CancellationToken ct = default);
+
+    /// <summary>La bandeja de salida vive en la misma base que los pedidos: por eso guardar y encolar pueden ser uno.</summary>
+    BandejaDeSalida BandejaDeSalida { get; }
     Pedido? Obtener(int pedidoId);
     IReadOnlyList<Pedido> Todos();
+}
+
+/// <summary>
+/// Escena 29 · quién usó cada precio acordado. Como la reserva de un ejemplar (escena 18): la garantía «una sola vez, entre
+/// TODOS los pedidos» no la puede dar un pedido, la da una operación atómica. En SQL: UPDATE AcuerdosDePrecio SET PedidoID = @p
+/// WHERE NegociacionID = @n AND PedidoID IS NULL, y gana quien obtiene @@ROWCOUNT = 1 (liberable al cancelar, G12).
+/// </summary>
+public interface IRegistroAcuerdos
+{
+    /// <summary>Atómico: entre muchos pedidos a la vez, uno solo obtiene true. Un acuerdo ya usado, aunque sea por el mismo pedido, da false.</summary>
+    bool IntentarUsar(int negociacionId, int pedidoId);
+    void Liberar(int negociacionId, int pedidoId);
+    int? UsadoPor(int negociacionId);
 }

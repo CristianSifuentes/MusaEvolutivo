@@ -22,7 +22,15 @@ else
 
 servicios.AddSingleton<IRepositorioPedidos, PedidosEnMemoria>();
 servicios.AddSingleton<BandejaDeEntrada>();                     // escena 20: cada receptor procesa cada hormona una vez (R18)
-servicios.AddSingleton<IBusDeEventos>(sp => new BusEnMemoria(sp.GetRequiredService<BandejaDeEntrada>()));
+// Escena 28 · R19: 3 intentos con espera creciente; lo que no sale queda en mensajes muertos, por receptor.
+// Escena 30 · con MUSA_BUS=amqp://… el MISMO demo corre sobre RabbitMQ: cambiar de transporte es esta línea.
+var amqp = Environment.GetEnvironmentVariable("MUSA_BUS");
+var politicaBus = new PoliticaDeReintentos(3, TimeSpan.FromMilliseconds(50));
+if (string.IsNullOrWhiteSpace(amqp))
+    servicios.AddSingleton<IBusDeEventos>(sp => new BusEnMemoria(sp.GetRequiredService<BandejaDeEntrada>(), politicaBus));
+else
+    servicios.AddSingleton<IBusDeEventos>(sp => BusRabbitMq.ConectarAsync(new Uri(amqp), sp.GetRequiredService<BandejaDeEntrada>(),
+                                                                          politicaBus).GetAwaiter().GetResult()); // al arrancar
 servicios.AddSingleton(TimeProvider.System);
 
 servicios.AddSingleton<IReglaDescuento, DescuentoRegular>();
@@ -62,6 +70,11 @@ servicios.AddSingleton<ILectorCreadores, CreadoresEnMemoria>();
 // Escena 18 · ejemplares. La reserva es atómica: entre muchos compradores a la vez, gana uno.
 servicios.AddSingleton<IRegistroReservas, ReservasEnMemoria>();
 servicios.AddScoped<ServicioEjemplares>();
+
+// Escena 29 · un precio acordado se usa una vez entre TODOS los pedidos (atómico, como la reserva de la 18).
+servicios.AddSingleton<IRegistroAcuerdos, AcuerdosEnMemoria>();
+servicios.AddScoped<ServicioAcuerdos>();
+servicios.AddScoped<ServicioPiezaNegociada>();               // escena 31: aceptar una pieza única la aparta
 
 // Escena 17 · vendedores. Musa es el #1; todo lo que existe le pertenece.
 servicios.AddSingleton<ILectorVendedores, VendedoresEnMemoria>();
@@ -104,6 +117,7 @@ Console.CancelKeyPress += (_, e) => { e.Cancel = true; cancelar.Cancel(); };
 var catalogo = proveedor.GetRequiredService<ILectorCatalogo>();
 Ui.Encabezado("Musa · tienda online de arte · demo de código mantenible y evolutivo");
 Ui.Info($"Catálogo: {catalogo.Origen}");
+Ui.Info($"Bus:      {(string.IsNullOrWhiteSpace(amqp) ? "en memoria (Channel)" : "RabbitMQ (MUSA_BUS)")}");
 
 int[] numeros;
 using (var scope = proveedor.CreateScope())

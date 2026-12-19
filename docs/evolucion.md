@@ -9,18 +9,20 @@ El salto no es técnico: de **tienda** (un vendedor, stock propio) a **plataform
 
 **Regla:** cada paso generaliza de forma que lo actual sea el caso más simple.
 
-La numeración se movió: las escenas 20 y 21 se usaron para cerrar R18 (idempotencia) y R16 (pedidos sin sucursal), que bloqueaban un broker y una galería real.
+La numeración se movió: las escenas 20 y 21 se usaron para cerrar R18 (idempotencia) y R16 (pedidos sin sucursal), que bloqueaban un broker y una galería real. La 25 cerró R17 (estado por sub-pedido) y la 26, R15 (umbrales con moneda).
 
 | Escena | Paso | El caso de hoy | Riesgo que cierra |
 |---|---|---|---|
-| 16 ✓ | `Dinero` con moneda (hecha; falta la conversión) | una sola moneda | R7 |
-| 17 ✓ | Musa = **vendedor #1**; pedido → sub-pedidos por vendedor (hecha; faltan el estado por sub-pedido y las liquidaciones) | un pedido con un solo sub-pedido | — |
+| 16 ✓ | `Dinero` con moneda (hecha; falta la conversión; los umbrales llegaron en la 26) | una sola moneda | R7 |
+| 17 ✓ | Musa = **vendedor #1**; pedido → sub-pedidos por vendedor (hecha; el estado por sub-pedido llegó en la 25 y las liquidaciones en la 24) | un pedido con un solo sub-pedido | — |
 | 21 ✓ | Pedidos **en línea** sin sucursal ni empleado, y reportes que no los pierden | todos los pedidos son de mostrador | R16 |
 | 18 ✓ | **Ejemplar** y reserva (hecha; falta pasar la reserva a la base) | variante fungible = contador | R3 |
 | 19 ✓ | **Creador** (artista, marca, editorial): hecha con G1 y G2 provisionales; falta que una Cuenta «reclame» su Creador | autor dentro del nombre | — |
 | 22 ✓ | Curación (colecciones, exposiciones, tendencias) como **proyección de eventos**, en su propio módulo `Curacion/` | `AnaliticaVentas` | — |
-| 23 ✓ | **Negociación** como célula nueva (hecha; falta el uso único entre pedidos y negociar piezas únicas) | cero rondas = precio de lista | — |
+| 23 ✓ | **Negociación** como célula nueva (hecha; el uso único entre pedidos llegó en la 29 y las piezas únicas en la 31) | cero rondas = precio de lista | — |
 | 24 ✓ | Liquidaciones con bandeja de salida, aprobación humana, clave de idempotencia, mensajes muertos y libro mayor de solo agregar | no existe | R4 (para pagos) |
+| 26 ✓ | **Umbrales por moneda**: Corporativo, envío y Lealtad dicen su moneda; sin la moneda la regla falla con nombre (faltan las tarifas en otras monedas, G11) | todo en USD = lo de siempre | R15 |
+| 25 ✓ | **Estado por sub-pedido**: cada vendedor despacha lo suyo; `PedidoEnviado` sale con la última parte y la hormona nueva `SubPedidoEnviado` avisa cada una (falta cancelar o devolver una parte) | un pedido con un solo sub-pedido = enviar el pedido | R17 |
 
 Contextos destino (módulos de un monolito, como en D9; mitosis solo si un equipo lo justifica): **Catálogo · Vendedores · Comercial · Pedidos · Pagos y liquidaciones · Logística · Curación**. Cada uno escribe solo en sus tablas; los demás se enteran por hormonas. Pagos, búsqueda y traducciones se **compran** antes de construirse.
 
@@ -44,6 +46,10 @@ No es más comercio: es otra especie. El comercio protege **dinero** con transac
 | G1 | ¿Cuenta, Cliente, Artista y Vendedor son una entidad o varias? | **Provisional (escena 19):** Cuenta con roles (DC12); un Creador no es una Cuenta |
 | G2 | ¿Gombrich (autor), Marni (marca) y un ilustrador son el mismo concepto? | **Provisional (escena 19):** sí, `Creador`; el rol vive en la autoría (DC26) |
 | G9 | ¿El piso del vendedor es por variante o por negociación? ¿Quién lo define en una galería? | Por negociación; lo define el vendedor |
+| G10 | Si ya salió una parte del pedido, ¿se puede cancelar el resto? ¿Quién devuelve el dinero y quién absorbe el envío? | Abierta: no se cancela un pedido enviado en parte |
+| G11 | ¿Quién define los umbrales y tarifas en cada moneda (o país), y cada cuánto se revisan? | Abierta: solo existen en USD; otra moneda falla con nombre |
+| G12 | Si un pedido con precio acordado se cancela o se devuelve, ¿el cliente recupera ese precio? | Provisional: sí, mientras el acuerdo no venza |
+| G13 | ¿Aceptar una oferta sobre una obra única la aparta para ese comprador? ¿Por cuánto tiempo tiene para pagar? | Provisional: sí, lo que dura el acuerdo (24 h) |
 | G8 | ¿«Trata sobre» (Botero en «Botero - Obra Completa») es una relación del catálogo? | Abierta: no se carga |
 | G3 | ¿"Sin IA" lo declara el artista, lo detecta un sistema o lo verifica la comunidad? | Procedencia con revisión humana (R11) |
 | G4 | ¿El fan art es una obra derivada? ¿Se puede vender? | Relación "inspirada en" + política de derechos |
@@ -73,9 +79,9 @@ Hoy todo vive en un proceso y el bus es un `Channel` en memoria. Fuera del proce
 **Lo que falta, en orden (tamaño justo):**
 
 1. ✓ **Sobre + idempotencia** (DC21 en parte, DC22): `EventoId` en cada hormona y una bandeja de entrada por receptor. Hecho en la escena 20, probado entregando cada evento dos veces.
-2. ◐ **Bandeja de salida** (DC23): hecha para las órdenes de pago (escena 24); falta para las hormonas del bus.
-3. ◐ **Reintentos y cola de mensajes muertos** (R19): hechos para los pagos; en el bus, la bandeja de entrada ya permite reintentar.
-4. **Recién entonces un broker**, y gestionado (DC24), cuando un receptor viva en otro proceso. Probado con **Testcontainers** (el repositorio ya usa Docker para SQL Server); en la nube, **LocalStack** o **Azurite** permiten ensayar sin costo.
+2. ✓ **Bandeja de salida** (DC23): órdenes de pago (escena 24) y hormonas del bus (escena 27). El pedido y su hormona se guardan juntos; el relevo publica en orden, reintenta y manda a mensajes muertos.
+3. ✓ **Reintentos y cola de mensajes muertos** (R19): pagos (24), publicación (27) y receptores (28). Lo pasajero se reintenta solo; lo venenoso queda por receptor hasta que una persona lo reintente.
+4. ✓ **Recién entonces un broker** (escena 30): `BusRabbitMq` detrás de `IBusDeEventos`, con el mismo contrato que el bus en memoria; `MUSA_BUS` corre todo el demo sobre RabbitMQ. Falta que un receptor viva en otro proceso, y en la nube un broker gestionado (DC24). Probado con **Testcontainers** (el repositorio ya usa Docker para SQL Server); en la nube, **LocalStack** o **Azurite** permiten ensayar sin costo.
 5. **Contratos de eventos** en AsyncAPI, con eventos grabados de la versión anterior (DC25).
 
 **Streams públicos** (Wikimedia EventStreams, firehoses, cripto): son entes externos que **empujan** en vez de responder. Se tratan como en la escena 15: un adaptador los convierte en un `IObservable`, una capa anticorrupción los traduce y **nunca** entran al dominio ni al bus de Musa como vienen. Sirven para practicar volumen, ventanas y contrapresión, nunca con datos de clientes.

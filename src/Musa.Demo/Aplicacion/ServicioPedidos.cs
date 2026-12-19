@@ -58,27 +58,46 @@ public sealed class ServicioPedidos(
         }
 
         var regla = descuentos.ReglaPara(cliente.TipoClienteId);
-        var d = pedido.AplicarDescuento(regla.Calcular(pedido.Subtotal));
+        var descuento = regla.Calcular(pedido.SubtotalConMoneda); // escena 26 (R15): el descuento sabe en qué moneda calcula
+        if (!descuento.Exito) return Resultado<Pedido>.Falla(descuento.Error!);
+        var d = pedido.AplicarDescuento(descuento.Valor!.Monto);
         if (!d.Exito) return Resultado<Pedido>.Falla(d.Error!);
 
-        await repositorio.GuardarAsync(pedido, ct);
-        await bus.PublicarAsync(new PedidoCreado(pedido.PedidoId, pedido.ClienteId, pedido.Total, pedido.SubdivisionEnvioId,
-                                                 pedido.Moneda), ct);
+        // Escena 27 · DC23: el pedido y su hormona se guardan juntos; publicar es un paso aparte que puede fallar sin perder nada.
+        await repositorio.GuardarAsync(pedido, [new PedidoCreado(pedido.PedidoId, pedido.ClienteId, pedido.Total,
+                                                                 pedido.SubdivisionEnvioId, pedido.Moneda)], ct);
+        await repositorio.BandejaDeSalida.DespacharAsync(bus, ct); // intento inmediato; lo que no sale, sale en la próxima vuelta
         return Resultado<Pedido>.Ok(pedido);
     }
 
-    public async Task<Resultado> EnviarAsync(int pedidoId, CancellationToken ct = default)
+    /// <summary>El caso de uso de siempre: todo sale a la vez. Ahora también avisa por cada vendedor cuya parte salió.</summary>
+    public Task<Resultado> EnviarAsync(int pedidoId, CancellationToken ct = default) =>
+        DespacharAsync(pedidoId, p => p.Enviar(), ct);
+
+    /// <summary>Escena 25 · R17: un vendedor despacha su parte. La hormona de siempre sale solo con la última parte.</summary>
+    public Task<Resultado> EnviarSubPedidoAsync(int pedidoId, int vendedorId, CancellationToken ct = default) =>
+        DespacharAsync(pedidoId, p => p.EnviarSubPedido(vendedorId), ct);
+
+    private async Task<Resultado> DespacharAsync(int pedidoId, Func<Pedido, Resultado> despachar, CancellationToken ct)
     {
         var pedido = repositorio.Obtener(pedidoId);
         if (pedido is null) return Resultado.Falla($"El pedido {pedidoId} no existe.");
 
-        var r = pedido.Enviar();
+        var antes = pedido.SubPedidos.Where(s => s.Estado == EstadoPedido.Enviado).Select(s => s.VendedorId).ToHashSet();
+        var r = despachar(pedido);
         if (!r.Exito) return r;
 
-        await repositorio.GuardarAsync(pedido, ct);
-        await bus.PublicarAsync(new PedidoEnviado(pedido.PedidoId, pedido.ClienteId,
-            [.. pedido.Lineas.Select(l => (l.ProductoId, l.Cantidad))],          // lo que los receptores viejos ya leían
-            [.. pedido.Lineas.Select(l => (l.VarianteId, l.Cantidad))]), ct);    // lo nuevo, agregado al final
+        List<IHormona> hormonas = [.. pedido.SubPedidos
+            .Where(s => s.Estado == EstadoPedido.Enviado && !antes.Contains(s.VendedorId))
+            .Select(s => new SubPedidoEnviado(pedido.PedidoId, pedido.ClienteId, s.VendedorId,
+                [.. s.Lineas.Select(l => (l.VarianteId, l.Cantidad))]))];
+        if (pedido.Estado == EstadoPedido.Enviado)
+            hormonas.Add(new PedidoEnviado(pedido.PedidoId, pedido.ClienteId,
+                [.. pedido.Lineas.Select(l => (l.ProductoId, l.Cantidad))],          // lo que los receptores viejos ya leían
+                [.. pedido.Lineas.Select(l => (l.VarianteId, l.Cantidad))]));        // lo nuevo, agregado al final
+
+        await repositorio.GuardarAsync(pedido, hormonas, ct);       // DC23: juntos
+        await repositorio.BandejaDeSalida.DespacharAsync(bus, ct);  // y publicar, aparte
         return Resultado.Ok();
     }
 }

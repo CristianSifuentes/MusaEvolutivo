@@ -7,9 +7,16 @@ Usa las **9 tablas de Musa** y recorre **11 conceptos**, uno por escena. La esce
 
 ```bash
 dotnet run --project src/Musa.Demo              # menú interactivo
-dotnet run --project src/Musa.Demo -- --todas   # las 24 escenas seguidas
+dotnet run --project src/Musa.Demo -- --todas   # las 31 escenas seguidas
 dotnet run --project src/Musa.Demo -- --escena 8
-dotnet test                                     # funciones de aptitud: lo que ya funcionaba sigue funcionando
+dotnet test                                     # funciones de aptitud + el contrato del bus (la parte de RabbitMQ necesita Docker; sin él se salta)
+```
+
+El mismo demo sobre un broker de verdad (escena 30):
+
+```bash
+docker run -d --rm --name musa-rabbit -p 5672:5672 rabbitmq:4-management
+MUSA_BUS=amqp://guest:guest@localhost:5672 dotnet run --project src/Musa.Demo -- --todas
 ```
 
 Por defecto usa filas **reales** copiadas de la base Musa, guardadas en memoria. También puede leer la base real (**solo SELECT**: nunca inserta, actualiza ni borra):
@@ -35,6 +42,13 @@ export MUSA_CONN="Server=localhost,1433;Database=Musa;User Id=sa;Password=***;Tr
 | 11 | Composición sobre herencia | Costo de envío armado con 5 piezas `ICargoEnvio` | `Dominio/Envio.cs` |
 | 12 | **Llega un requerimiento nuevo** | Ventas por "estado" (región en Chile, provincia en Ecuador): glosario, mapeo de ciudades, foto en el pedido, célula de Analítica y el diff | `Escenas/E12_RequerimientoNuevo.cs` |
 | 13 | **Organigrama y recursividad** | `Empleados.JefeID` propuesto: dibujar el árbol, descendientes, ruta hacia arriba con un `while`, ventas por rama y rechazo de ciclos | `Dominio/Organigrama.cs` |
+| 31 | **Negociar una pieza única** | Negociar no aparta la obra; aceptar sí, y primero se aparta: si se vendió mientras negociaban, no se acepta y la negociación sigue abierta; 100 compradores de lista contra la aceptación → 1 dueño | `Aplicacion/ServicioPiezaNegociada.cs` |
+| 30 | **Un broker de verdad** | `BusRabbitMq` detrás de `IBusDeEventos`; el mismo contrato (5 pruebas) pasa contra el bus en memoria y contra RabbitMQ 4 en un contenedor; con `MUSA_BUS` las 30 escenas corren sobre RabbitMQ | `Salida/BusRabbitMq.cs` |
+| 29 | **Acuerdo de uso único** | El mismo precio acordado entraba en dos pedidos: cada pedido solo se ve a sí mismo. `ServicioAcuerdos` lo toma de forma atómica (200 pedidos a la vez → 1), lo suelta si el pedido lo rechaza y lo libera al cancelar | `Aplicacion/ServicioAcuerdos.cs` |
+| 28 | **Mensajes muertos** | Lo pasajero se reintenta solo con espera creciente; un `PedidoCreado` de un cliente inexistente queda muerto solo para Notificaciones; una persona arregla Facturación y lo reintenta sin segunda factura | `Mensajeria/Bus.cs` (`PoliticaDeReintentos`) |
+| 27 | **Bandeja de salida** | Con el broker caído, «guardar y luego publicar» deja un pedido sin aviso. Ahora la hormona se guarda con el pedido y un relevo la publica en orden; si la confirmación se pierde, se republica y la bandeja de entrada la ignora; tras 3 fallas, mensajes muertos | `Mensajeria/BandejaDeSalida.cs` |
+| 26 | **Umbrales con moneda** | «10 % desde 2,000» eran dólares sin decirlo: 64,000 CLP daban 6,400 CLP de descuento. `Umbral` por moneda; un porcentaje no tiene moneda; sin la moneda, la regla falla con nombre | `Dominio/Umbral.cs` |
+| 25 | **Estado por sub-pedido** | La galería despacha el lunes y Musa el viernes: el pedido sigue en proceso, no acepta cambios, la galería ya se puede liquidar y `PedidoEnviado` sale una sola vez, con la última parte | `Dominio/Pedido.cs` (`EnviarSubPedido`) |
 | 24 | **Liquidaciones** | El sistema propone, una persona firma, el pago ocurre después con clave de idempotencia (la pasarela transfiere y no responde: el reintento no paga dos veces), mensajes muertos y libro mayor de solo agregar | `Liquidaciones/ServicioLiquidaciones.cs` |
 | 23 | **Negociación** | Una célula con turnos, sin retroceder, tope de rondas, vencimiento y un piso que se valida sin revelarse; el acuerdo entra al pedido como foto | `Dominio/Negociacion.cs` |
 | 22 | **Curación como proyección** | «Más vendidos» se calcula escuchando hormonas y se puede tirar y reconstruir; las colecciones guardan IDs y fechas; lo patrocinado se etiqueta | `Curacion/Tendencias.cs` |
@@ -123,7 +137,7 @@ Cierra R7. Un `decimal` guarda la cantidad pero no la moneda, y el compilador de
 - **Caso más simple.** `Pedido`, `Variante` y `PedidoCreado` reciben `Moneda` opcional y al final. Todo lo de hoy queda en la moneda base, y las escenas 1–15 no cambian ni un número; el aviso al cliente sigue diciendo "$873.97".
 - **Receptores tolerantes.** Un evento sin moneda está en la base. Lealtad no regala puntos en otra moneda ("1 punto cada 100" siempre quiso decir 100 en la base) y Analítica abre un total por moneda.
 - **El orden de los commits.** `32df48a` fijó primero lo que hacían los tres receptores con un evento sin moneda; luego vino el cambio. De esas pruebas solo cambió la *forma* de un total (de `decimal` a `Dinero`), no su valor.
-- **Lo que no resuelve.** Convertir. Para eso hace falta un tipo de cambio (un ente externo, escena 15) congelado como foto de la venta (DC17). Los umbrales fijos siguen en moneda base implícita (R15).
+- **Lo que no resuelve.** Convertir. Para eso hace falta un tipo de cambio (un ente externo, escena 15) congelado como foto de la venta (DC17). Los umbrales fijos quedaron en moneda base implícita (R15, resuelto en la escena 26).
 
 ## Escena 17: Musa, vendedor #1
 
@@ -196,7 +210,7 @@ El primer contexto de la plataforma con carpeta propia: `Curacion/`.
 - **Las reglas viven en la célula.** Turnos (nadie propone dos veces seguidas), no retroceder (el comprador no baja su oferta; el vendedor no sube su contraoferta), entre 0 y el precio de lista, tope de rondas (el sistema corta) y vencimiento.
 - **Un piso que nunca se revela.** El vendedor tiene un mínimo; el sistema lo usa para validar contraofertas y aceptaciones, pero ningún mensaje lo dice y ningún miembro público lo expone (una prueba lo revisa por reflexión).
 - **El acuerdo es para un cliente y una variante**, con 24 horas de vigencia. `Pedido.AgregarAcordado` rechaza un acuerdo ajeno, vencido o repetido, y guarda el precio como foto con `NegociacionId`. La comisión de la escena 17 sale sola sobre el precio acordado: $165 → $33 para Musa, $132 a liquidar.
-- **Lo que no decide.** G9 (¿el piso es por variante o por negociación?), el uso único de un acuerdo entre pedidos (necesita un registro atómico, como la reserva) y negociar piezas únicas (combinar con la reserva; la membrana lo rechaza por ahora).
+- **Lo que no decide.** G9 (¿el piso es por variante o por negociación?), el uso único de un acuerdo entre pedidos (resuelto en la escena 29) y negociar piezas únicas (resuelto en la escena 31; la membrana lo rechaza por ahora).
 
 ## Escena 24: liquidaciones
 
@@ -209,3 +223,85 @@ Pagarle a un vendedor mueve dinero de **terceros**. Por eso aquí se juntan toda
 - **Mensajes muertos (R19).** Tras 3 fallas, la orden sale de la bandeja y queda a la vista de una persona; la liquidación sigue firmada, no pagada.
 - **Libro mayor de solo agregar.** Un error se corrige con un reverso y un asiento nuevo; el historial muestra los tres. En SQL: `DENY UPDATE, DELETE`.
 - **Vigilado.** `LiquidacionTests` cubre todo lo anterior y revisa, sobre el IL, que el módulo no dependa de la consola ni de HTTP.
+
+## Escena 25: estado por sub-pedido
+
+Cierra R17. En una plataforma un pedido sale en varios paquetes: la galería despacha el lunes y Musa el viernes.
+
+- **Caso más simple.** Con un solo vendedor, enviar su parte es enviar el pedido: un cambio de estado, una hormona, igual que antes.
+- **El estado baja al sub-pedido.** `SubPedido.Estado` llegó opcional y al final. El del pedido se deriva: pasa a `Enviado` cuando salió la última parte, así que «Enviado» sigue significando «salió todo». `EstadoPedido` no ganó ningún valor nuevo.
+- **Una hormona nueva, no un significado nuevo.** `SubPedidoEnviado` avisa cada parte; `PedidoEnviado` sale una vez y al final. El inventario y las escenas 1–24 no se enteran de que ahora hay partes.
+- **La membrana.** Con una parte enviada, el pedido no acepta líneas ni descuentos y no se cancela entero: eso sería un reembolso parcial (G10, pendiente).
+- **Lo que destraba.** La galería se liquida cuando sale **lo suyo**, sin esperar a Musa.
+- **La base (expandir).** Tabla `SubPedidos (PedidoID, VendedorID, Estado, FechaEnvio, Guia)` rellenada con una fila por pedido de Musa; `Pedidos.Estado` se sigue escribiendo en la misma transacción.
+- **Vigilado.** `EstadoSubPedidoTests`: primero la caracterización del envío entero (commit `test:` antes del cambio), después las reglas nuevas.
+
+## Escena 26: umbrales con moneda
+
+Cierra R15. «Corporativo: 10 % desde 2,000», «envío 15» y «1 punto cada 100» eran dólares sin decirlo.
+
+- **El bug silencioso.** Un pedido corporativo de 64,000 CLP (EJEMPLO) pasaba el umbral de 2,000 y recibía 6,400 CLP de descuento: se comparaban pesos contra un número pensado en dólares. No había ningún error.
+- **Un porcentaje no tiene moneda; un umbral sí.** `IReglaDescuento.Calcular(Dinero)` llega con un cuerpo por defecto, así que Regular, Premium y VIP no cambiaron. Solo Corporativo, que tiene umbral, lo redefine.
+- **`Umbral`.** Un monto por moneda, que define el negocio (redondo y estable), nunca el tipo de cambio del día. Sin la moneda, falla con nombre.
+- **Lo de siempre no se movió.** Los constructores públicos son los mismos (la escena 10 sigue viendo «(nada)» en Lealtad); otra moneda entra por `ConUmbral`.
+- **Envío.** Los cargos fijos dicen su moneda (`TarifasEnvio`); cotizar en otra moneda falla con el motivo, porque falta la tarifa y el precio en esa moneda (G11).
+- **La base (expandir).** `Umbrales (Clave, Moneda, Monto, VigenteDesde)`: una moneda nueva son filas que aprueba el negocio, no un deploy.
+- **Vigilado.** `UmbralesTests`: primero la caracterización de los bordes (commit `test:` antes del cambio), después las reglas nuevas.
+
+## Escena 27: bandeja de salida
+
+Cierra DC23 para las hormonas (en pagos ya estaba desde la escena 24) y con eso R4.
+
+- **El problema.** `GuardarAsync(pedido)` y luego `PublicarAsync(evento)` son dos escrituras. Con el broker caído, el pedido existe y nadie se entera: la hormona no queda en ninguna parte.
+- **Juntos.** `IRepositorioPedidos.GuardarAsync` recibe las hormonas (opcional) y las guarda con el pedido en la misma «transacción». La bandeja vive en la misma base que los pedidos.
+- **El relevo.** `BandejaDeSalida.DespacharAsync` publica en orden de llegada y se detiene en la primera que no sale. El servicio lo intenta enseguida; lo que no sale, sale en la próxima vuelta.
+- **Al menos una vez.** Si el broker recibe y la confirmación se pierde, se republica con el mismo `EventoId` y la bandeja de entrada del receptor (escena 20) lo ignora: un solo aviso.
+- **Mensajes muertos.** Tras 3 fallas la hormona sale de la fila y la ve una persona; las que siguen pasan.
+- **Lo de siempre no se movió.** El constructor de `ServicioPedidos` y los 4 métodos de `IRepositorioPedidos` que enseña la escena 4 son los mismos; una prueba de caracterización lo vigila.
+- **En SQL.** `INSERT Pedidos` + `INSERT BandejaDeSalida` en la misma transacción; el relevo, un `BackgroundService` con `PeriodicTimer` (o CDC).
+- **Falta.** R19 del lado de los receptores: uno que falla siempre no tiene todavía quién lo reintente ni lo vea.
+
+## Escena 28: mensajes muertos
+
+Cierra R19 del lado de los receptores. Hasta aquí, un receptor que fallaba se escribía en consola y la hormona se perdía para él.
+
+- **Lo pasajero.** `PoliticaDeReintentos(3, 20 ms)`: Facturación (EJEMPLO) tarda dos veces y al tercer intento lo logra, con espera creciente (20 ms, 40 ms). No queda nada pendiente.
+- **Lo venenoso.** Un `PedidoCreado` del cliente 999: Notificaciones lo busca con `First()` y no está. Tras 3 intentos queda en mensajes muertos **solo para Notificaciones**; Analítica y Facturación ya lo procesaron y la hormona siguiente pasa.
+- **Una persona decide.** Facturación se cae, el #944 queda muerto; vuelve, se reintenta y se procesa una vez. Reintentarlo de nuevo no hace una segunda factura: ya no está en la cola y la bandeja de entrada lo cuidaría igual.
+- **Lo de siempre no se movió.** La política es un parámetro opcional al final del bus y por defecto es un intento: la escena 20 se ve igual. `Program.cs` usa 3.
+- **Con un broker.** Azure Service Bus tiene una subcola de mensajes muertos por suscripción; RabbitMQ, un dead-letter exchange.
+- **Pendiente.** No reintentar lo que se sabe permanente; y aquí los reintentos detienen la fila mientras esperan (en un broker, no).
+
+## Escena 29: acuerdo de uso único
+
+Cierra el pendiente de la escena 23: un precio negociado vale para **una** compra.
+
+- **El límite de la célula.** El pedido rechaza el mismo acuerdo dos veces dentro de él, pero no puede saber qué hay en otro pedido: #931 y #932 lo aceptaban los dos. No es un bug de la membrana; la regla no le pertenece.
+- **Tomar antes de agregar.** `ServicioAcuerdos.Usar` toma el acuerdo con `IRegistroAcuerdos` (atómico) y recién después llama a `AgregarAcordado`. Con 200 pedidos a la vez, gana uno.
+- **Compensación.** Si el pedido lo rechaza (otro cliente, vencido…), el acuerdo se suelta: nunca queda tomado por nadie.
+- **Cancelar (G12, provisional).** Si el pedido se cancela, el acuerdo vuelve a estar disponible mientras no venza; si se envió, no.
+- **La base.** `UPDATE AcuerdosDePrecio SET PedidoID = @p WHERE NegociacionID = @n AND PedidoID IS NULL` y gana quien obtiene `@@ROWCOUNT = 1`. Un índice UNIQUE filtrado en `DetallePedidos` sería más simple, pero bloquearía la liberación al cancelar.
+- **Sin tocar.** `Pedido.AgregarAcordado`, `Negociacion` y las escenas 1–28. Mismo patrón que la reserva de la escena 18.
+
+## Escena 30: un broker de verdad
+
+El cuarto peldaño de la escalera (DC24). Llega al final a propósito: idempotencia (20), bandeja de salida (27) y mensajes muertos (28) ya esperaban lo que trae un broker.
+
+- **Un adaptador.** `BusRabbitMq` implementa `IBusDeEventos` con RabbitMQ.Client 7.3.1. Nada de Dominio, Aplicacion ni los receptores sabe que existe; `Program.cs` lo elige con `MUSA_BUS`.
+- **La traducción.** `EventoId` → `MessageId`, tipo → `Type`, JSON persistente; exchange topic `musa.hormonas`; una cola quorum por receptor y tipo; confirmaciones del publicador.
+- **Reintentos y muertos.** El adaptador cuenta los intentos (copia a la cola de ESE receptor con `musa-entrega`) y en el último rechaza sin reencolar: el broker la manda a `musa.muertos`. Primero se intentó con el conteo del broker (`x-delivery-count`) y en las pruebas no llegaba: el mensaje venenoso se reentregaba sin fin. Por eso se cuenta del lado propio.
+- **El contrato.** `tests/Musa.Demo.IntegracionTests/ContratoDelBus.cs`: 5 pruebas escritas una vez, corridas contra `BusEnMemoria` (siempre) y contra RabbitMQ 4 en un contenedor (Testcontainers; se saltan sin Docker). 10/10.
+- **Todo el demo.** Con `MUSA_BUS`, las 30 escenas corren sobre RabbitMQ y las hormonas de las escenas 1–29 son las mismas que en memoria.
+- **Deuda escrita.** `Suscribir` es síncrono (espera la E/S al arrancar); las tuplas viajan como `Item1`/`Item2` (DC25: un contrato explícito); los receptores siguen en el mismo proceso.
+
+## Escena 31: negociar una pieza única
+
+Cierra el último pendiente de la escena 23. Una oferta por una obra única junta dos cosas que ya existían: la negociación (23) y la reserva atómica (18).
+
+- **Negociar no aparta.** Mientras se negocia, la obra sigue a la venta. Apartarla al abrir la negociación regalaría 48 horas de exclusividad a cualquiera que ofrezca poco.
+- **Aceptar sí, y primero se aparta.** `ServicioPiezaNegociada.AceptarYApartar` aparta la obra para el pedido del comprador por lo que dura el acuerdo (24 h), después le pide a la célula que acepte, y recién entonces agrega la línea. Si la obra ya no está, no acepta y la negociación sigue abierta; si la célula no acepta (bajo el piso, vencida), suelta la obra.
+- **La membrana.** `Pedido.AgregarEjemplarAcordado` junta las reglas del ejemplar (uno concreto, cantidad 1, nunca dos veces) y las del acuerdo (cliente, variante, vigencia, moneda, sin pasar la lista, una vez).
+- **Lo que no puede fallar, lanza.** Con la obra apartada y el acuerdo recién nacido, tomar el acuerdo y agregar la línea no pueden fallar por una regla: si fallan, es un error de programación.
+- **La carrera.** 100 compradores a precio de lista contra la aceptación: un solo dueño, y la negociación queda aceptada solo si ganó la obra.
+- **Vencen juntos.** Si no paga en 24 horas, la reserva y el acuerdo vencen a la vez y la obra vuelve a la venta.
+- **G13 (provisional).** ¿Aceptar aparta la obra, y por cuánto? Hoy: sí, 24 h.
