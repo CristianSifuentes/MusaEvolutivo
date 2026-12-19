@@ -7,7 +7,7 @@ Usa las **9 tablas de Musa** y recorre **11 conceptos**, uno por escena. La esce
 
 ```bash
 dotnet run --project src/Musa.Demo              # menú interactivo
-dotnet run --project src/Musa.Demo -- --todas   # las 31 escenas seguidas
+dotnet run --project src/Musa.Demo -- --todas   # las 39 escenas seguidas
 dotnet run --project src/Musa.Demo -- --escena 8
 dotnet test                                     # funciones de aptitud + el contrato del bus (la parte de RabbitMQ necesita Docker; sin él se salta)
 ```
@@ -17,6 +17,13 @@ El mismo demo sobre un broker de verdad (escena 30):
 ```bash
 docker run -d --rm --name musa-rabbit -p 5672:5672 rabbitmq:4-management
 MUSA_BUS=amqp://guest:guest@localhost:5672 dotnet run --project src/Musa.Demo -- --todas
+```
+
+Y con Notificaciones en su propio proceso (escena 32), en dos terminales:
+
+```bash
+MUSA_BUS=amqp://guest:guest@localhost:5672 dotnet run --project src/Musa.Notificaciones
+MUSA_BUS=amqp://guest:guest@localhost:5672 MUSA_RECEPTORES_REMOTOS=Notificaciones dotnet run --project src/Musa.Demo -- --escena 8
 ```
 
 Por defecto usa filas **reales** copiadas de la base Musa, guardadas en memoria. También puede leer la base real (**solo SELECT**: nunca inserta, actualiza ni borra):
@@ -42,6 +49,14 @@ export MUSA_CONN="Server=localhost,1433;Database=Musa;User Id=sa;Password=***;Tr
 | 11 | Composición sobre herencia | Costo de envío armado con 5 piezas `ICargoEnvio` | `Dominio/Envio.cs` |
 | 12 | **Llega un requerimiento nuevo** | Ventas por "estado" (región en Chile, provincia en Ecuador): glosario, mapeo de ciudades, foto en el pedido, célula de Analítica y el diff | `Escenas/E12_RequerimientoNuevo.cs` |
 | 13 | **Organigrama y recursividad** | `Empleados.JefeID` propuesto: dibujar el árbol, descendientes, ruta hacia arriba con un `while`, ventas por rama y rechazo de ciclos | `Dominio/Organigrama.cs` |
+| 39 | **El envío por capacidades** | `EmbalajeFragil` pregunta «¿es frágil?», no «¿es la categoría 1, 2 o 5?»; una categoría nueva se vuelve frágil con un dato | `Dominio/Capacidades.cs` |
+| 38 | **Los puertos, del lado de quien los usa** | Las 9 interfaces salen de `Datos/` a `Puertos/`; el núcleo deja de mirar la carpeta de la base; solo cambiaron `using` | `Puertos/Puertos.cs` |
+| 37 | **Una fila por receptor** | Facturación espera 1 s para reintentar y Analítica termina igual en menos de medio segundo; cada receptor conserva su orden | `src/Musa.Plataforma/Bus.cs` |
+| 36 | **Solo el contrato** | `Musa.Contratos` (hormonas, `Dinero`, formato) y `Musa.Plataforma` (transporte, bandejas); Notificaciones ya no referencia el demo y tiene su propio modelo; una prueba lo vigila | `src/Musa.Contratos/`, `src/Musa.Plataforma/` |
+| 35 | **Bandeja de entrada compartida** | Con una bandeja por instancia, el duplicado da 2 efectos; con una tabla compartida (PK `(Receptor, EventoId)`), 1. Probado con SQL Server de prueba y dos procesos de Notificaciones | `Datos/BandejaDeEntradaSql.cs` |
+| 34 | **Fallas permanentes** | Un cliente que no existe no aparece al tercer intento: Notificaciones lanza `FallaPermanente` y, con criterio, va directo a muertos; un timeout se sigue reintentando | `Mensajeria/FallaPermanente.cs` |
+| 33 | **El contrato de las hormonas** | v0 (grabado de la escena 30) viajaba con `Item1`/`Item2` y una propiedad calculada; v1 se escribe a mano, se documenta en AsyncAPI y el lector entiende las dos versiones, también en una cola de RabbitMQ real | `Salida/ContratoHormonas.cs`, `docs/asyncapi.yaml` |
+| 32 | **Un receptor en otro proceso** | Notificaciones vive en `src/Musa.Notificaciones` (Generic Host); misma cola, mismo código; probado lanzando el proceso de verdad contra RabbitMQ; el relevo de la bandeja de salida corre solo | `src/Musa.Notificaciones/ReceptorRemoto.cs` |
 | 31 | **Negociar una pieza única** | Negociar no aparta la obra; aceptar sí, y primero se aparta: si se vendió mientras negociaban, no se acepta y la negociación sigue abierta; 100 compradores de lista contra la aceptación → 1 dueño | `Aplicacion/ServicioPiezaNegociada.cs` |
 | 30 | **Un broker de verdad** | `BusRabbitMq` detrás de `IBusDeEventos`; el mismo contrato (5 pruebas) pasa contra el bus en memoria y contra RabbitMQ 4 en un contenedor; con `MUSA_BUS` las 30 escenas corren sobre RabbitMQ | `Salida/BusRabbitMq.cs` |
 | 29 | **Acuerdo de uso único** | El mismo precio acordado entraba en dos pedidos: cada pedido solo se ve a sí mismo. `ServicioAcuerdos` lo toma de forma atómica (200 pedidos a la vez → 1), lo suelta si el pedido lo rechaza y lo libera al cancelar | `Aplicacion/ServicioAcuerdos.cs` |
@@ -305,3 +320,84 @@ Cierra el último pendiente de la escena 23. Una oferta por una obra única junt
 - **La carrera.** 100 compradores a precio de lista contra la aceptación: un solo dueño, y la negociación queda aceptada solo si ganó la obra.
 - **Vencen juntos.** Si no paga en 24 horas, la reserva y el acuerdo vencen a la vez y la obra vuelve a la venta.
 - **G13 (provisional).** ¿Aceptar aparta la obra, y por cuánto? Hoy: sí, 24 h.
+
+## Escena 32: un receptor en otro proceso
+
+El siguiente peldaño después del broker: una célula se muda de proceso sin cambiar lo que hace.
+
+- **La misma clase.** `src/Musa.Notificaciones` es un Generic Host de .NET con un solo `BackgroundService` (`ReceptorRemoto`) que suscribe la célula `Notificaciones` de siempre a RabbitMQ.
+- **La misma cola.** Usa el mismo nombre de receptor que el demo, así que la cola es `musa.Notificaciones.PedidoCreado`. Con `MUSA_RECEPTORES_REMOTOS=Notificaciones`, el demo deja de suscribirla.
+- **Probado con dos procesos de verdad.** `ProcesoRemotoTests` lanza `dotnet Musa.Notificaciones.dll` contra RabbitMQ en un contenedor y publica el mismo evento dos veces: el otro proceso avisa una vez e ignora el duplicado. A mano: con el worker apagado, el aviso espera en la cola y llega cuando vuelve.
+- **El relevo, solo.** `RelevoBandejaDeSalida` despacha lo pendiente cada 5 s con un `PeriodicTimer` cuando hay broker; ya no depende de que alguien cree un pedido.
+- **Lo que deja de ser cierto.** La bandeja de entrada vive en la memoria de cada proceso: con dos instancias de Notificaciones, un duplicado que llegue a la otra no se detecta. Para escalar, va a una tabla compartida. Y Notificaciones referencia el proyecto entero del demo: lo que debería compartir son los contratos de las hormonas (DC25).
+
+## Escena 33: el contrato de las hormonas
+
+Cierra DC25. Mientras todo vivía en un proceso, el contrato era el tipo de C#; en el cable eso deja de alcanzar.
+
+- **v0, grabado.** Los cuerpos que publicaba la escena 30, generados con ese mismo serializador (`Salida/Contratos/hormona-*.v0.json`): tuplas como `Item1`/`Item2` y `TotalConMoneda`, una propiedad calculada que viajaba de regalo.
+- **v1, escrito a mano.** `ContratoHormonas` escribe campo por campo, en camelCase, con nombres explícitos (`productoId`, `cantidad`). El sobre lleva `Type = musa.pedido.creado` y `musa-version = 1`; la routing key no cambia, para no tocar las colas existentes.
+- **Lector tolerante.** Entiende v0 y v1, ignora campos que no conoce y deja en null lo opcional que falte. Lo obligatorio que falte, o con un tipo equivocado, es un sobre ilegible: va a muertos sin gastar reintentos.
+- **Referencia.** El escritor tiene que producir `hormona-*.v1.json` byte a byte: cambiar el contrato obliga a regrabar, y eso se ve en el diff.
+- **El día del despliegue.** `MensajesViejosTests` publica un cuerpo v0 en RabbitMQ real, como el publicador anterior, y el consumidor nuevo lo entiende.
+- **Documentado.** `docs/asyncapi.yaml` (AsyncAPI 3.0): canales, mensajes, campos obligatorios y las reglas de evolución.
+
+## Escena 34: fallas permanentes
+
+Cierra el pendiente de la escena 28: reintentar sirve para lo pasajero, no para lo que nunca va a funcionar.
+
+- **El receptor dice qué pasó.** Notificaciones ya no usa `First()` (que fallaba con un mensaje del runtime en inglés): si el cliente no existe, lanza `FallaPermanente("el cliente 999 no existe")`.
+- **La política decide.** `PoliticaDeReintentos` recibe, opcional y al final, `EsPermanente`. Con `FallaDeclaradaPermanente` (lo que usan `Program.cs` y `Musa.Notificaciones`), una falla permanente va directo a mensajes muertos en el primer intento; un timeout se sigue reintentando. Sin criterio, todo se reintenta como en la escena 28.
+- **En los dos transportes.** `BusEnMemoria` y `BusRabbitMq` preguntan lo mismo (`Reintenta(ex, intento)`), y el contrato del bus suma una prueba que pasa contra los dos.
+- **Lo visible en escenas anteriores.** La escena 28 ahora muestra «el cliente 999 no existe» en vez del mensaje del runtime, con los mismos 3 intentos (su política no tiene criterio).
+
+## Escena 35: la bandeja de entrada compartida
+
+Cierra lo que dejó escrito la escena 32: para correr varias instancias de un receptor, la memoria de «qué ya procesé» no puede vivir en cada una.
+
+- **El problema, fijado.** Dos instancias con su propia bandeja procesan el mismo duplicado dos veces; con la misma bandeja, una.
+- **La tabla.** `BandejaDeEntradaSql` implementa `IBandejaDeEntrada` con `PRIMARY KEY (Receptor, EventoId)`. `PrimeraVez` es un `INSERT`: si choca con la clave (2627), es un duplicado. Los dos buses reciben la interfaz; la de memoria sigue siendo el caso más simple.
+- **Probado de verdad.** Un SQL Server **de prueba** en su propio contenedor (Testcontainers), con una base nueva por prueba, nunca la de Musa. 50 instancias a la vez → 1 gana. Dos procesos `Musa.Notificaciones` compiten por la cola y comparten la tabla → copias del mismo evento repartidas entre los dos, un solo aviso.
+- **En vivo.** `MUSA_BANDEJA` (cadena de conexión) en `Musa.Notificaciones`, en dos terminales.
+- **Lo que no resuelve.** Un email no vive en la base: si el proceso muere entre el `INSERT` y el envío, queda como procesado sin aviso. Un efecto que sí vive en la base va en la misma transacción.
+- **La primera escritura del demo.** Va a su propia tabla, con su propia conexión, idealmente en una base de mensajería: nunca toca las 9 tablas de Musa.
+
+## Escena 36: Notificaciones depende solo del contrato
+
+Cierra lo que dejó escrito la escena 32: separados en procesos, pero no en despliegues, porque Notificaciones referenciaba el demo entero para reusar una clase.
+
+- **`Musa.Contratos`.** Las hormonas, `Dinero` y `ContratoHormonas`, con las grabaciones v0/v1. No depende de ningún proyecto de Musa. `Dinero` vive aquí a propósito: es vocabulario compartido (shared kernel).
+- **`Musa.Plataforma`.** Infraestructura sin reglas de negocio: los dos buses, la política de reintentos, `FallaPermanente`, las bandejas de entrada y `Ui`. Solo conoce el contrato.
+- **Notificaciones, con lo suyo.** `Destinatario` (su modelo del cliente: id y nombre), `DirectorioEnMemoria` (su copia de los datos de referencia) y `AvisosDePedido` (su receptor, mismo texto y misma `FallaPermanente`). Referencia solo el contrato y la plataforma.
+- **Dos receptores, escrito.** El demo conserva su Notificaciones en proceso; cuando el servicio sea el único que avisa, el demo borra el suyo (estrangulamiento).
+- **Vigilado.** `DependenciasEntreProcesosTests` lee las referencias de los ensamblados compilados: si alguien vuelve a referenciar el demo desde Notificaciones, se pone rojo. `NucleoLimpioTests` prohíbe ahora `Musa.Plataforma` y RabbitMQ en el dominio.
+- **Movido con `git mv`.** La lógica de cada clase es la misma; las pruebas de procesos (escenas 32 y 35) pasan con el Notificaciones nuevo y la salida de las escenas 1–35 no cambió.
+
+## Escena 37: una fila por receptor
+
+Cierra el último pendiente de R19: con una sola fila, un receptor que espera su reintento detenía a todos (head-of-line blocking).
+
+- **La fila central solo reparte.** Cada receptor tiene su propio `Channel` y lo atiende en orden, de a una. Su lentitud y sus reintentos se quedan en su fila.
+- **El orden que se garantiza.** Por receptor, también entre tipos distintos (una fila por receptor, no por tipo). Entre receptores distintos nunca estuvo garantizado: en la salida del demo, las mismas líneas pueden aparecer en otro orden entre receptores.
+- **Probado.** Caracterización primero (el orden por receptor, también con un reintento). Después: Analítica termina sus 10 hormonas en menos de 1 s mientras Facturación espera 2 s para reintentar. Corrida contra el bus anterior, esa prueba falla (Analítica esperó 2014 ms).
+- **`EsperarInactivo`.** Sigue significando «todos los receptores terminaron todo»: cuenta entregas, no hormonas.
+- **Como un broker.** RabbitMQ ya tenía una cola por receptor (escena 30); el bus en memoria ahora se le parece más.
+
+## Escena 38: los puertos, del lado de quien los usa
+
+Cierra R2, aceptado desde el principio: las interfaces vivían en `Datos/`, junto a sus implementaciones.
+
+- **Lo que ya estaba bien.** La caracterización confirmó que Aplicación, Mensajería, Curación y Liquidaciones solo usaban interfaces de `Datos/`, nunca una clase concreta.
+- **Lo que estaba mal.** La flecha: para pedir «dame los clientes», el núcleo tenía `using Musa.Demo.Datos`, la carpeta de quien los guarda.
+- **Ahora.** Las 9 interfaces viven en `Puertos/` (namespace propio); `Datos/` solo las implementa. Los consumidores no referencian `Datos/`; la raíz de composición y las escenas sí, porque eligen implementaciones.
+- **Vigilado.** `PuertosTests` lee el IL: los consumidores no referencian `Datos/`, `Datos/` no declara interfaces, cada puerto tiene implementación y los puertos no conocen `Datos/` ni `Salida/`.
+- **Solo forma.** `git mv` del archivo de interfaces y extracción de las otras seis con sus comentarios; fuera de eso, solo cambiaron líneas `using` (verificado en el diff).
+
+## Escena 39: el envío por capacidades
+
+Cierra R6: dos reglas de envío decidían con ids de categoría escritos en el código (`[1, 2, 5]` y `[1, 2, 3]`).
+
+- **La regla pregunta por la capacidad.** `EmbalajeFragil` usa `c.Tiene(Capacidad.Fragil)`; `CertificadoAutenticidad`, `c.Tiene(Capacidad.Original)`.
+- **El dato dice quién la tiene.** `CapacidadesPorCategoria.DeHoy` tiene los mismos datos de siempre, en un solo lugar y con nombre. El cotizador los agrega al contexto (parámetro opcional, inyectable); mañana se cargan de una tabla `CategoriaCapacidades`.
+- **Lo de siempre no se movió.** `CapacidadesTests` caracterizó qué cargos aplican a cada una de las 8 categorías antes del cambio; ninguna cambió.
+- **La prueba de que ya no mira ids.** Con el dato vacío, la Pintura no paga embalaje; con una categoría inventada (EJEMPLO: 99 Vitrales) marcada frágil, paga embalaje sin tocar ninguna regla.

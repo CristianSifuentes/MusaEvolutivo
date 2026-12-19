@@ -1,36 +1,7 @@
 using System.Threading.Channels;
-using Musa.Demo.Dominio;
+using Musa.Contratos;
 
-namespace Musa.Demo.Mensajeria;
-
-// Hormonas de integración: lo que una célula publica para quien quiera escuchar.
-// SubdivisionEnvioId llegó con la escena 12: es opcional al final, así los receptores viejos no cambian.
-// Moneda llegó con la escena 16, con la misma regla. Un evento sin moneda está en la moneda base (lector tolerante).
-// EventoId llegó con la escena 20 (DC21) sin tocar ningún constructor: nace solo, viaja con el evento y un duplicado lo repite.
-public sealed record PedidoCreado(int PedidoId, int ClienteId, decimal Total, int? SubdivisionEnvioId = null,
-                                  string? Moneda = null) : IHormona
-{
-    public Guid EventoId { get; init; } = Guid.NewGuid();
-    public Dinero TotalConMoneda => new(Total, Moneda ?? Dinero.MonedaBase);
-}
-
-// Variantes llegó con la escena 14, con la misma regla: se AGREGA un campo opcional al final; Lineas no se renombra ni se quita.
-// Un receptor viejo sigue leyendo Lineas (por producto); uno nuevo lee Variantes. En un bus real (JSON) agregar es
-// compatible, renombrar o quitar no lo es.
-public sealed record PedidoEnviado(int PedidoId, int ClienteId, IReadOnlyList<(int ProductoId, int Cantidad)> Lineas,
-                                   IReadOnlyList<(int VarianteId, int Cantidad)>? Variantes = null) : IHormona
-{
-    public Guid EventoId { get; init; } = Guid.NewGuid();
-}
-
-// Escena 25 · R17. Una hormona NUEVA en vez de cambiar el significado de la vieja: PedidoEnviado sigue diciendo
-// "salió el pedido entero" y llega una sola vez; SubPedidoEnviado dice "salió la parte de este vendedor".
-// Quien quiera enterarse por partes se suscribe a la nueva; nadie que ya escuchaba se entera de nada distinto.
-public sealed record SubPedidoEnviado(int PedidoId, int ClienteId, int VendedorId,
-                                      IReadOnlyList<(int VarianteId, int Cantidad)> Variantes) : IHormona
-{
-    public Guid EventoId { get; init; } = Guid.NewGuid();
-}
+namespace Musa.Plataforma;
 
 public interface IBusDeEventos
 {
@@ -42,10 +13,17 @@ public interface IBusDeEventos
 /// <summary>
 /// Escena 28 · R19. Cuántas veces se intenta un receptor con la MISMA entrega antes de rendirse, y cuánto se espera entre
 /// intentos (se duplica cada vez). Caso más simple: un intento, que es lo que el bus hacía siempre.
+/// Escena 34: EsPermanente (opcional, al final) dice qué fallas NO se reintentan: van directo a mensajes muertos.
+/// Sin él, todo se reintenta como en la escena 28.
 /// </summary>
-public sealed record PoliticaDeReintentos(int Intentos, TimeSpan Espera)
+public sealed record PoliticaDeReintentos(int Intentos, TimeSpan Espera, Func<Exception, bool>? EsPermanente = null)
 {
     public static readonly PoliticaDeReintentos UnIntento = new(1, TimeSpan.Zero);
+
+    /// <summary>El criterio de Musa: solo lo que el receptor declaró permanente. Un timeout o un servicio caído se reintentan.</summary>
+    public static bool FallaDeclaradaPermanente(Exception ex) => ex is FallaPermanente;
+
+    public bool Reintenta(Exception ex, int intento) => intento < Intentos && EsPermanente?.Invoke(ex) != true;
 }
 
 /// <summary>Una hormona que un receptor no pudo procesar. Se guarda entera para que una persona la pueda reintentar.</summary>
@@ -61,16 +39,18 @@ public sealed record MensajeMuerto(string Receptor, object Evento, int Intentos,
 /// </summary>
 public sealed class BusEnMemoria : IBusDeEventos
 {
-    private readonly BandejaDeEntrada? _bandeja;
+    private readonly IBandejaDeEntrada? _bandeja;
     private readonly PoliticaDeReintentos _politica;
 
     private readonly Channel<object> _cola = Channel.CreateUnbounded<object>(new UnboundedChannelOptions { SingleReader = true });
     private readonly List<(string Receptor, Type Tipo, Func<object, CancellationToken, Task> Manejar)> _receptores = [];
     private readonly List<MensajeMuerto> _muertos = [];
+    // Escena 37 · una fila POR RECEPTOR: la central solo reparte. Un receptor que espera su reintento atrasa su fila, no las demás.
+    private readonly Dictionary<string, Channel<(object Evento, Func<object, CancellationToken, Task> Manejar)>> _filas = [];
     private readonly Lock _candado = new();
     private int _pendientes;
 
-    public BusEnMemoria(BandejaDeEntrada? bandeja = null, PoliticaDeReintentos? politica = null)
+    public BusEnMemoria(IBandejaDeEntrada? bandeja = null, PoliticaDeReintentos? politica = null)
     {
         _bandeja = bandeja;
         _politica = politica ?? PoliticaDeReintentos.UnIntento;
@@ -82,7 +62,13 @@ public sealed class BusEnMemoria : IBusDeEventos
     public void Suscribir<T>(string receptor, Func<T, CancellationToken, Task> manejador)
     {
         lock (_candado)
+        {
             _receptores.Add((receptor, typeof(T), (evento, ct) => manejador((T)evento, ct)));
+            if (_filas.ContainsKey(receptor)) return; // la misma fila para todos los tipos del receptor: su orden es uno solo
+            var fila = Channel.CreateUnbounded<(object, Func<object, CancellationToken, Task>)>(new UnboundedChannelOptions { SingleReader = true });
+            _filas[receptor] = fila;
+            _ = Task.Run(() => AtenderAsync(receptor, fila.Reader));
+        }
     }
 
     public ValueTask PublicarAsync<T>(T evento, CancellationToken ct = default) where T : notnull
@@ -119,9 +105,24 @@ public sealed class BusEnMemoria : IBusDeEventos
             List<(string Receptor, Type Tipo, Func<object, CancellationToken, Task> Manejar)> copia;
             lock (_candado) copia = [.. _receptores.Where(r => r.Tipo == evento.GetType())];
 
+            // Primero se cuentan las entregas, después se suelta la hormona: «pendientes» nunca pasa por cero a mitad de camino.
+            Interlocked.Add(ref _pendientes, copia.Count);
             foreach (var (receptor, _, manejar) in copia)
-                await EntregarAsync(receptor, evento, manejar, CancellationToken.None);
-                // Un receptor que falla no tumba a los demás ni al que publicó.
+            {
+                Channel<(object, Func<object, CancellationToken, Task>)> fila;
+                lock (_candado) fila = _filas[receptor];
+                fila.Writer.TryWrite((evento, manejar)); // ilimitada: nunca rechaza (R21: sin contrapresión)
+            }
+            Interlocked.Decrement(ref _pendientes);
+        }
+    }
+
+    /// <summary>La fila de UN receptor: en orden, de a una. Sus reintentos (y su lentitud) se quedan aquí.</summary>
+    private async Task AtenderAsync(string receptor, ChannelReader<(object Evento, Func<object, CancellationToken, Task> Manejar)> fila)
+    {
+        await foreach (var (evento, manejar) in fila.ReadAllAsync())
+        {
+            await EntregarAsync(receptor, evento, manejar, CancellationToken.None); // un receptor que falla no tumba a nadie
             Interlocked.Decrement(ref _pendientes);
         }
     }
@@ -129,7 +130,7 @@ public sealed class BusEnMemoria : IBusDeEventos
     private async Task<bool> EntregarAsync(string receptor, object evento, Func<object, CancellationToken, Task> manejar, CancellationToken ct)
     {
         var hormona = evento as IHormona;
-        if (_bandeja is not null && hormona is not null && !_bandeja.PrimeraVez(receptor, hormona.EventoId))
+        if (_bandeja is not null && hormona is not null && !await _bandeja.PrimeraVezAsync(receptor, hormona.EventoId))
         {
             Ui.Nota($"{receptor} ignoró un duplicado de {evento.GetType().Name} ({hormona.EventoId.ToString()[..8]})");
             QuitarMuerto(receptor, evento);
@@ -145,15 +146,16 @@ public sealed class BusEnMemoria : IBusDeEventos
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
             {
-                if (intento < _politica.Intentos)
+                if (_politica.Reintenta(ex, intento))
                 {
                     var espera = _politica.Espera * Math.Pow(2, intento - 1);
                     Ui.Nota($"{receptor} falló con {evento.GetType().Name} (intento {intento} de {_politica.Intentos}): {ex.Message}. Reintenta en {espera.TotalMilliseconds:0} ms");
                     await Task.Delay(espera, ct);
                     continue;
                 }
-                if (_bandeja is not null && hormona is not null) _bandeja.Olvidar(receptor, hormona.EventoId); // se podrá reintentar
-                Ui.Mal($"{receptor} falló con {evento.GetType().Name}: {ex.Message}");
+                if (_bandeja is not null && hormona is not null) await _bandeja.OlvidarAsync(receptor, hormona.EventoId); // se podrá reintentar
+                var permanente = intento < _politica.Intentos; // se rindió antes de tiempo: la política la declaró permanente
+                Ui.Mal($"{receptor} falló con {evento.GetType().Name}: {ex.Message}{(permanente ? " (permanente: sin reintentos)" : "")}");
                 lock (_candado) _muertos.Add(new MensajeMuerto(receptor, evento, intento, ex.Message, DateTimeOffset.UtcNow));
                 return false;
             }
