@@ -2,10 +2,12 @@ using System.Text;
 using Microsoft.Extensions.DependencyInjection;
 using Musa.Demo;
 using Musa.Demo.Aplicacion;
+using Musa.Demo.Curacion;
 using Musa.Demo.Datos;
 using Musa.Demo.Dominio;
 using Musa.Demo.Escenas;
 using Musa.Demo.Mensajeria;
+using Musa.Demo.Salida;
 
 Console.OutputEncoding = Encoding.UTF8;
 
@@ -19,7 +21,8 @@ else
     servicios.AddSingleton<ILectorCatalogo>(_ => new CatalogoSqlServer(conexion));
 
 servicios.AddSingleton<IRepositorioPedidos, PedidosEnMemoria>();
-servicios.AddSingleton<IBusDeEventos, BusEnMemoria>();
+servicios.AddSingleton<BandejaDeEntrada>();                     // escena 20: cada receptor procesa cada hormona una vez (R18)
+servicios.AddSingleton<IBusDeEventos>(sp => new BusEnMemoria(sp.GetRequiredService<BandejaDeEntrada>()));
 servicios.AddSingleton(TimeProvider.System);
 
 servicios.AddSingleton<IReglaDescuento, DescuentoRegular>();
@@ -29,11 +32,45 @@ servicios.AddSingleton<IReglaDescuento, DescuentoVip>();      // abierto/cerrado
 servicios.AddTransient<CalculadoraDescuentos>();
 servicios.AddScoped<ServicioPedidos>();
 
+// R1 cerrado: los notificadores reciben su pasarela; la consola es solo un adaptador.
+servicios.AddSingleton<IPasarelaEmail, EmailEnConsola>();
+servicios.AddSingleton<IPasarelaWhatsApp, WhatsAppEnConsola>();
 servicios.AddSingleton<Notificador, NotificadorEmail>();
 servicios.AddSingleton<Notificador, NotificadorWhatsApp>();
 servicios.AddSingleton<Inventario>();
 servicios.AddSingleton<Notificaciones>();
 servicios.AddSingleton<ProgramaLealtad>();
+
+// Escena 12 · ventas por subdivisión. El ORDEN importa: primero la pieza específica, al final la red de seguridad.
+servicios.AddSingleton<ILectorGeografia, GeografiaEnMemoria>();
+servicios.AddSingleton<IAgrupadorGeografico, AgruparPorSubdivision>();
+servicios.AddSingleton<IAgrupadorGeografico, AgruparPorPais>();
+servicios.AddSingleton<AnaliticaVentas>();
+
+// Escena 13 · organigrama (Empleados.JefeID propuesto, en memoria).
+servicios.AddSingleton<ILectorOrganigrama, OrganigramaEnMemoria>();
+
+// Escena 14 · variantes (futura tabla Variantes, en memoria). Una línea: lo demás las recibe por constructor.
+servicios.AddSingleton<ILectorVariantes, VariantesEnMemoria>();
+
+// Escena 22 · curación: proyecciones que solo leen. Se suscriben al bus como cualquier receptor.
+servicios.AddSingleton<Tendencias>();
+
+// Escena 19 · creadores. El rol vive en la autoría, no en la persona.
+servicios.AddSingleton<ILectorCreadores, CreadoresEnMemoria>();
+
+// Escena 18 · ejemplares. La reserva es atómica: entre muchos compradores a la vez, gana uno.
+servicios.AddSingleton<IRegistroReservas, ReservasEnMemoria>();
+servicios.AddScoped<ServicioEjemplares>();
+
+// Escena 17 · vendedores. Musa es el #1; todo lo que existe le pertenece.
+servicios.AddSingleton<ILectorVendedores, VendedoresEnMemoria>();
+
+// Escena 15 · entes externos. DC17: la fuente oficial de países son los datos importados (cero llamadas externas).
+// DC16: el proveedor real, si se usa, pasa por IHttpClientFactory con resiliencia estándar en el borde.
+servicios.AddSingleton<IFuentePaises, PaisesImportados>();
+servicios.AddHttpClient<PaisesRestCountries>(c => c.BaseAddress = new Uri("https://restcountries.com/"))
+         .AddStandardResilienceHandler();
 
 servicios.AddSingleton<ICargoEnvio, EnvioBase>();
 servicios.AddSingleton<ICargoEnvio, EmbalajeFragil>();
@@ -57,6 +94,8 @@ await using var proveedor = servicios.BuildServiceProvider(
 var bus = proveedor.GetRequiredService<IBusDeEventos>();
 bus.Suscribir<PedidoCreado>("Notificaciones", proveedor.GetRequiredService<Notificaciones>().AlCrearseUnPedido);
 bus.Suscribir<PedidoEnviado>("Inventario", proveedor.GetRequiredService<Inventario>().AlEnviarseUnPedido);
+bus.Suscribir<PedidoCreado>("Analítica", proveedor.GetRequiredService<AnaliticaVentas>().AlCrearseUnPedido);
+bus.Suscribir<PedidoEnviado>("Curación", proveedor.GetRequiredService<Tendencias>().AlEnviarseUnPedido);
 
 // ── Ejecución ──────────────────────────────────────────────────────────────────────
 using var cancelar = new CancellationTokenSource();
@@ -66,9 +105,13 @@ var catalogo = proveedor.GetRequiredService<ILectorCatalogo>();
 Ui.Encabezado("Musa · tienda online de arte · demo de código mantenible y evolutivo");
 Ui.Info($"Catálogo: {catalogo.Origen}");
 
+int[] numeros;
+using (var scope = proveedor.CreateScope())
+    numeros = [.. scope.ServiceProvider.GetServices<IEscena>().Select(e => e.Numero).Order()];
+
 if (args.Contains("--todas"))
 {
-    for (var n = 1; n <= 11; n++) await Correr(n);
+    foreach (var n in numeros) await Correr(n);
     return;
 }
 if (args.Length == 2 && args[0] == "--escena" && int.TryParse(args[1], out var unica))
@@ -89,7 +132,7 @@ while (!cancelar.IsCancellationRequested)
     Console.Write("\n¿Qué escena? ");
     var opcion = Console.ReadLine()?.Trim().ToUpperInvariant();
     if (opcion is null or "Q") break;
-    if (opcion == "T") { for (var n = 1; n <= 11; n++) await Correr(n); continue; }
+    if (opcion == "T") { foreach (var n in numeros) await Correr(n); continue; }
     if (int.TryParse(opcion, out var numero)) await Correr(numero);
 }
 
